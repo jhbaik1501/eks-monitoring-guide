@@ -1,0 +1,6 @@
+# 실습 파일은 리눅스(bastion)에서 실행되므로 줄바꿈을 항상 LF 로 유지한다.
+* text=auto eol=lf
+*.sh text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.jar binary

@@ -1,0 +1,310 @@
+# ===========================================================================
+# 샘플 앱 "shop" : loadgen -> order -> payment
+#
+# 세 서비스 모두 같은 이미지(__IMAGE__)를 쓰고, SPRING_PROFILES_ACTIVE 로 역할만 다르게 준다.
+# __IMAGE__ 는 3-deploy-app.sh 가 내 계정의 ECR 주소로 바꿔서 적용한다.
+# ===========================================================================
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop
+---
+# ---------------------------------------------------------------------------
+# 앱 설정 (Spring Boot application.yaml)
+# 파드의 /app/config/application.yaml 로 마운트되고, JAR 안의 기본 설정보다 우선한다.
+# 실습 2, 3에서 이 ConfigMap 의 내용을 바꿔 가며 트레이스와 로그 설정을 실습한다.
+# ---------------------------------------------------------------------------
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-config
+  namespace: shop
+  labels:
+    # 이 설정은 실습 2, 3에서 바뀐다. 3-deploy-app.sh 는 이 레이블을 보고
+    # "이미 있는 설정은 덮어쓰지 않는다" 를 구현한다.
+    app.kubernetes.io/component: config
+data:
+  application.yaml: |
+    # 실습 1 단계: 트레이스는 아직 밖으로 내보내지 않는다. (실습 2에서 켠다)
+    logging:
+      level:
+        shop: INFO
+---
+# ---------------------------------------------------------------------------
+# order : 주문 API
+# ---------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: order
+    app.kubernetes.io/part-of: shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: order
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: order
+        app.kubernetes.io/part-of: shop
+        # 버전은 레이블과 환경 변수(APP_VERSION) 두 곳에 적는다.
+        # 레이블은 수집기가 읽어 로그의 service.version 으로, 환경 변수는 앱이 읽어 메트릭 · 트레이스의 버전으로 쓴다.
+        app.kubernetes.io/version: "1.0"
+    spec:
+      containers:
+        - name: app
+          image: __IMAGE__
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: order
+            - name: APP_VERSION
+              value: "1.0"
+          ports:
+            - name: http
+              containerPort: 8080
+          # 앱이 뜰 때까지 최대 3분 기다린다.
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          # 파드가 종료될 때 5초 동안은 요청을 계속 받는다.
+          # (다른 서비스들이 "이 파드는 빠졌다" 는 것을 알게 될 때까지의 시간. 재시작 중 오류를 막는다)
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 300Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: shop-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: order
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: order
+    app.kubernetes.io/part-of: shop
+spec:
+  selector:
+    app.kubernetes.io/name: order
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# ---------------------------------------------------------------------------
+# payment : 결제 API  (CPU 한도 0.5 코어)
+# ---------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payment
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: payment
+    app.kubernetes.io/part-of: shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: payment
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: payment
+        app.kubernetes.io/part-of: shop
+        app.kubernetes.io/version: "1.0"
+    spec:
+      containers:
+        - name: app
+          image: __IMAGE__
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: payment
+            - name: APP_VERSION
+              value: "1.0"
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 300Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: shop-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: payment
+    app.kubernetes.io/part-of: shop
+spec:
+  selector:
+    app.kubernetes.io/name: payment
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# ---------------------------------------------------------------------------
+# loadgen : order 로 초당 5건씩 요청을 보내는 부하 발생기
+# ---------------------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loadgen
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: loadgen
+    app.kubernetes.io/part-of: shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loadgen
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loadgen
+        app.kubernetes.io/part-of: shop
+        app.kubernetes.io/version: "1.0"
+    spec:
+      containers:
+        - name: app
+          image: __IMAGE__
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: loadgen
+            - name: APP_VERSION
+              value: "1.0"
+            - name: LOADGEN_RPS
+              value: "5"
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 300Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: shop-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loadgen
+  namespace: shop
+  labels:
+    app.kubernetes.io/name: loadgen
+    app.kubernetes.io/part-of: shop
+spec:
+  selector:
+    app.kubernetes.io/name: loadgen
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# ---------------------------------------------------------------------------
+# ServiceMonitor : "이 서비스들의 지표를 긁어 가라" 고 Prometheus 에게 알려 주는 리소스
+# ---------------------------------------------------------------------------
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: shop
+  namespace: shop
+spec:
+  # app.kubernetes.io/part-of: shop 라벨이 붙은 Service 가 대상
+  selector:
+    matchLabels:
+      app.kubernetes.io/part-of: shop
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 15s

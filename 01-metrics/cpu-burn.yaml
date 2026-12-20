@@ -1,0 +1,22 @@
+# 선택 실습용: 노드의 CPU 를 일부러 많이 쓰는 파드
+# 5분이 지나면 스스로 종료된다. (activeDeadlineSeconds)
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cpu-burn
+  namespace: default
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 300
+  containers:
+    - name: burn
+      image: public.ecr.aws/docker/library/busybox:stable
+      # yes 명령은 "y" 를 끝없이 출력한다. 두 개를 동시에 돌려 CPU 코어 1.5개를 쓴다.
+      command: ["sh", "-c", "yes > /dev/null & yes > /dev/null & wait"]
+      resources:
+        requests:
+          cpu: 100m
+          memory: 16Mi
+        limits:
+          cpu: 1500m
+          memory: 32Mi

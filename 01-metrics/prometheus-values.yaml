@@ -1,0 +1,75 @@
+# kube-prometheus-stack 설정값
+# (Prometheus + Grafana + node-exporter + kube-state-metrics 를 한 번에 설치하는 차트)
+
+prometheus:
+  # prometheusSpec 내부가 아니라, prometheus 바로 아래에 service가 와야 합니다.
+  service:
+    type: NodePort
+    nodePort: 30001
+
+  prometheusSpec:
+    # 지표를 긁어 오는 주기와 규칙을 계산하는 주기. 실습에서 변화를 빨리 보려고 15초로 줄였다.
+    scrapeInterval: 15s
+    evaluationInterval: 15s
+    retention: 1d
+
+    # 기본값(true)이면 "release: prometheus-stack" 라벨이 붙은 ServiceMonitor / PrometheusRule 만 읽는다.
+    # false 로 두면 클러스터 안의 모든 ServiceMonitor / PrometheusRule 을 읽는다.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+
+    # exemplar: 지표의 한 점에 "그때의 트레이스 ID" 를 함께 저장하는 기능 (실습 4에서 사용)
+    enableFeatures:
+      - exemplar-storage
+
+    resources:
+      requests:
+        cpu: 100m
+        memory: 400Mi
+
+grafana:
+  service:
+    type: NodePort
+    nodePort: 30002
+
+  # 기본 대시보드의 시간을 브라우저 시간대(한국 시간)로 보여 준다.
+  defaultDashboardsTimezone: browser
+
+  sidecar:
+    datasources:
+      # Prometheus 데이터소스에서 exemplar 를 누르면 Tempo 의 트레이스로 이동하게 한다.
+      # (Tempo 데이터소스는 실습 2에서 추가한다)
+      exemplarTraceIdDestinations:
+        datasourceUid: tempo
+        traceIdLabelName: trace_id
+        urlDisplayLabel: Trace
+      # Alertmanager 는 설치하지 않으므로(아래 alertmanager.enabled: false) 그 데이터소스도 만들지 않는다.
+      alertmanager:
+        enabled: false
+
+nodeExporter:
+  enabled: true
+
+alertmanager:
+  enabled: false
+
+# EKS 는 컨트롤 플레인을 AWS 가 관리하므로 아래 구성 요소의 지표를 직접 긁을 수 없다.
+# 켜 두면 "대상이 죽었다" 는 알람만 계속 울리므로 끈다.
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+defaultRules:
+  disabled:
+    # 항상 울리도록 만들어진 점검용 알람. 실습에서는 헷갈리므로 끈다.
+    Watchdog: true
+    InfoInhibitor: true
+    # "Prometheus 가 Alertmanager 에 연결되지 않았다" 는 알람.
+    # 이 실습은 Alertmanager 를 설치하지 않으므로(위 alertmanager.enabled: false) 켜 두면 10분 뒤부터 계속 울린다.
+    PrometheusNotConnectedToAlertmanagers: true
