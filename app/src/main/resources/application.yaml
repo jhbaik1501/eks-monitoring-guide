@@ -1,0 +1,112 @@
+# ===========================================================================
+# shop-app 기본 설정 (JAR 안에 들어 있는 값)
+#
+# 실습 중에 바꾸는 값(트레이스 전송 주소, 샘플링 비율, 로그 레벨 등)은 이 파일이 아니라
+# 쿠버네티스 ConfigMap "shop-config" 에 둔다. ConfigMap 은 /app/config/application.yaml 로
+# 마운트되고, 스프링 부트는 그 파일의 값을 이 파일보다 우선해서 읽는다.
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# 공통 설정 (order / payment / loadgen 모두 적용)
+# ---------------------------------------------------------------------------
+spring:
+  main:
+    banner-mode: "off"
+
+server:
+  port: 8080
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # /actuator/health      : 쿠버네티스 프로브용
+        # /actuator/prometheus  : Prometheus 가 긁어 가는 지표
+        include: health,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+  metrics:
+    # 모든 지표에 version 라벨을 붙인다. 배포 전후를 지표에서 구분할 수 있다.
+    tags:
+      version: ${APP_VERSION:1.0}
+    distribution:
+      # 응답 시간 히스토그램의 경계값. "0.5초 안에 끝난 요청 비율" 같은 SLI 계산에 쓴다.
+      slo:
+        "[http.server.requests]": 50ms,100ms,200ms,500ms,1s,2s,5s
+        "[http.client.requests]": 50ms,100ms,200ms,500ms,1s,2s,5s
+        "[pg.approve]": 50ms,100ms,200ms,500ms,1s,2s,5s
+
+  # 지표는 Prometheus 가 긁어 가는 방식(pull)만 쓰므로 OTLP 로 밀어 넣는(push) 기능은 끈다.
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  # 로그는 표준 출력에 쓰고 Collector 가 파일에서 읽어 간다. 앱이 직접 OTLP 로 보내지 않는다.
+  logging:
+    export:
+      otlp:
+        enabled: false
+
+---
+# ---------------------------------------------------------------------------
+# order 서비스
+# ---------------------------------------------------------------------------
+spring:
+  config:
+    activate:
+      on-profile: order
+  application:
+    name: order
+
+shop:
+  payment-url: ${PAYMENT_URL:http://payment:8080}
+
+logging:
+  pattern:
+    # 일부러 "옛날 방식" 텍스트 로그를 쓴다.
+    #   2026-12-21 14:03:22.123 I [트레이스ID/스팬ID] OrderController - order received orderId=...
+    #   - 시간: 한국 시간(KST), 시간대 표시 없음
+    #   - 레벨: 한 글자 (T/D/I/W/E)
+    #   - %X{traceId}: 로깅 MDC 에 들어 있는 현재 트레이스 ID
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS, Asia/Seoul} %.-1level [%X{traceId:-}/%X{spanId:-}] %logger{0} - %msg%n"
+
+---
+# ---------------------------------------------------------------------------
+# payment 서비스
+# ---------------------------------------------------------------------------
+spring:
+  config:
+    activate:
+      on-profile: payment
+  application:
+    name: payment
+
+logging:
+  structured:
+    format:
+      # JSON 한 줄짜리 구조화 로그 (Logstash 형식). 시간은 UTC, 레벨은 전체 단어(INFO/WARN/ERROR).
+      console: logstash
+
+---
+# ---------------------------------------------------------------------------
+# loadgen (부하 발생기)
+# ---------------------------------------------------------------------------
+spring:
+  config:
+    activate:
+      on-profile: loadgen
+  application:
+    name: loadgen
+
+loadgen:
+  target-url: ${TARGET_URL:http://order:8080}
+  rps: ${LOADGEN_RPS:5}
+
+logging:
+  structured:
+    format:
+      console: logstash
