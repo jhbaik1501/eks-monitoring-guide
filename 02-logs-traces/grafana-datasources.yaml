@@ -1,0 +1,24 @@
+# Grafana 데이터소스 (실습 2: Loki 와 Tempo 를 추가만 한다. 서로 연결하는 설정은 실습 4에서 넣는다)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lab-datasources
+  namespace: monitoring
+  labels:
+    # Grafana 의 사이드카가 이 라벨이 붙은 ConfigMap 을 찾아 데이터소스로 등록한다.
+    grafana_datasource: "1"
+data:
+  lab-datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        type: loki
+        uid: loki
+        access: proxy
+        url: http://loki.monitoring.svc.cluster.local:3100
+
+      - name: Tempo
+        type: tempo
+        uid: tempo
+        access: proxy
+        url: http://tempo.monitoring.svc.cluster.local:3200

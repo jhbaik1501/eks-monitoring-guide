@@ -1,0 +1,62 @@
+# Grafana 데이터소스 (실습 4: 로그 <-> 트레이스 <-> 메트릭 연결 설정 추가)
+#
+# 주의: 이 파일 안의 "$$" 는 오타가 아니다.
+#   Grafana 는 설정 파일의 ${이름} 을 환경 변수로 바꿔 넣으려고 하므로,
+#   Grafana 자체 변수(${__value.raw} 등)는 $ 를 하나 더 붙여 $${...} 로 써야 그대로 전달된다.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: lab-datasources
+  namespace: monitoring
+  labels:
+    grafana_datasource: "1"
+data:
+  lab-datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        type: loki
+        uid: loki
+        access: proxy
+        url: http://loki.monitoring.svc.cluster.local:3100
+        jsonData:
+          # [로그 -> 트레이스]
+          # 로그에 trace_id 필드가 있으면 그 옆에 Tempo 로 가는 링크를 만든다.
+          derivedFields:
+            - name: trace_id
+              matcherType: label          # 로그 본문이 아니라 필드(구조화 메타데이터) 이름으로 찾는다
+              matcherRegex: trace_id
+              datasourceUid: tempo
+              url: "$${__value.raw}"
+              urlDisplayLabel: Trace
+
+      - name: Tempo
+        type: tempo
+        uid: tempo
+        access: proxy
+        url: http://tempo.monitoring.svc.cluster.local:3200
+        jsonData:
+          # [트레이스 -> 로그]
+          # 스팬을 펼치면 "이 트레이스의 로그" 링크가 생긴다. 같은 trace_id 를 가진 로그를 Loki 에서 찾는다.
+          tracesToLogsV2:
+            datasourceUid: loki
+            spanStartTimeShift: "-5m"
+            spanEndTimeShift: "5m"
+            customQuery: true
+            query: '{k8s_namespace_name="shop"} | trace_id="$${__trace.traceId}"'
+          # [트레이스 -> 메트릭]
+          # 스팬에서 그 서비스의 요청 수 / 응답 시간 그래프로 이동한다.
+          tracesToMetrics:
+            datasourceUid: prometheus
+            spanStartTimeShift: "-10m"
+            spanEndTimeShift: "10m"
+            tags:
+              - key: service.name
+                value: job
+            queries:
+              - name: 요청 수 (상태 코드별)
+                query: 'sum by (status) (rate(http_server_requests_seconds_count{$$__tags}[1m]))'
+              - name: 응답 시간 p95
+                query: 'histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{$$__tags}[1m])))'
+          nodeGraph:
+            enabled: true

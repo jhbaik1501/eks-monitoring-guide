@@ -1,0 +1,16 @@
+# Tempo (트레이스 저장소) 설정값 - 실습용 최소 구성
+# 파드 1개(모놀리식)로 띄우고, 데이터는 파드 안의 임시 디스크에 저장한다.
+# OTLP 수신 포트(4317 gRPC, 4318 HTTP)는 차트 기본값으로 이미 열려 있다.
+
+tempo:
+  # 사용 통계를 Grafana Labs 로 보내지 않는다.
+  reportingEnabled: false
+  # 트레이스 보관 기간
+  retention: 24h
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+
+persistence:
+  enabled: false

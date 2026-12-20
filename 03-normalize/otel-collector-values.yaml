@@ -1,0 +1,137 @@
+# OpenTelemetry Collector 설정값 (실습 3: 로그 정규화 추가)
+#
+# 실습 2의 설정에 transform/normalize 프로세서 하나를 더한 것이다.
+# 서비스마다 제각각인 로그를 Collector 안에서 공통 스키마(schema.md)로 맞춘다.
+
+mode: daemonset
+fullnameOverride: otel-collector
+
+image:
+  repository: otel/opentelemetry-collector-contrib
+
+presets:
+  logsCollection:
+    enabled: true
+  kubernetesAttributes:
+    enabled: true
+
+service:
+  enabled: true
+
+ports:
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 400Mi
+
+config:
+  receivers:
+    jaeger: null
+    zipkin: null
+    prometheus: null
+
+  processors:
+    # -----------------------------------------------------------------------
+    # 로그 정규화
+    #   - 문장은 위에서 아래로 차례대로 실행된다.
+    #   - log.body = 로그 한 줄의 본문, log.attributes = 그 로그에 붙는 필드,
+    #     resource.attributes = 로그를 보낸 주체(파드, 서비스)의 정보
+    #   - cache 는 로그 한 줄을 처리하는 동안만 쓰는 임시 저장 공간이다.
+    #   - error_mode: ignore = 어떤 문장이 실패해도 그 로그를 버리지 않고 다음 문장으로 넘어간다.
+    # -----------------------------------------------------------------------
+    transform/normalize:
+      error_mode: ignore
+      log_statements:
+        # --- (가) 서비스 식별자 : 모든 로그에 service.name 과 환경 이름이 있게 한다 ---
+        - context: resource
+          statements:
+            - 'set(resource.attributes["service.name"], resource.attributes["k8s.deployment.name"]) where resource.attributes["service.name"] == nil and resource.attributes["k8s.deployment.name"] != nil'
+            - 'set(resource.attributes["deployment.environment.name"], "lab") where resource.attributes["deployment.environment.name"] == nil'
+
+        - context: log
+          statements:
+            # --- (나) 형식별 파싱 : 결과를 같은 이름으로 cache 에 담는다 ---
+            # JSON 로그 (payment, loadgen):  {"@timestamp":"...","level":"INFO","message":"...","traceId":"...",...}
+            - 'merge_maps(log.cache, ParseJSON(log.body), "upsert") where IsMatch(log.body, "^\\{")'
+            # 옛날 텍스트 로그 (order):  2026-12-21 14:03:22.123 I [트레이스ID/스팬ID] OrderController - 메시지
+            - 'merge_maps(log.cache, ExtractPatterns(log.body, "^(?P<ts>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3}) (?P<level>[TDIWE]) \\[(?P<traceId>[0-9a-f]*)/(?P<spanId>[0-9a-f]*)\\] (?P<logger_name>\\S+) - (?P<message>.*)$"), "upsert") where IsMatch(log.body, "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} [TDIWE] \\[")'
+
+            # --- (다) 로그 레벨 : 한 글자든 전체 단어든 OpenTelemetry 표준 값으로 통일 ---
+            - 'set(log.severity_text, "TRACE") where log.cache["level"] == "T" or log.cache["level"] == "TRACE"'
+            - 'set(log.severity_text, "DEBUG") where log.cache["level"] == "D" or log.cache["level"] == "DEBUG"'
+            - 'set(log.severity_text, "INFO") where log.cache["level"] == "I" or log.cache["level"] == "INFO"'
+            - 'set(log.severity_text, "WARN") where log.cache["level"] == "W" or log.cache["level"] == "WARN"'
+            - 'set(log.severity_text, "ERROR") where log.cache["level"] == "E" or log.cache["level"] == "ERROR"'
+            - 'set(log.severity_number, SEVERITY_NUMBER_TRACE) where log.severity_text == "TRACE"'
+            - 'set(log.severity_number, SEVERITY_NUMBER_DEBUG) where log.severity_text == "DEBUG"'
+            - 'set(log.severity_number, SEVERITY_NUMBER_INFO) where log.severity_text == "INFO"'
+            - 'set(log.severity_number, SEVERITY_NUMBER_WARN) where log.severity_text == "WARN"'
+            - 'set(log.severity_number, SEVERITY_NUMBER_ERROR) where log.severity_text == "ERROR"'
+
+            # --- (라) 타임스탬프 : 시간대 표시가 없는 한국 시간을 정확한 시각으로 바꾼다 ---
+            # order 의 "2026-12-21 14:03:22.123" 은 한국 시간이다. 시간대를 알려 주지 않으면 9시간 틀어진다.
+            # (JSON 로그는 컨테이너 런타임이 기록한 UTC 수집 시각을 그대로 쓴다)
+            - 'set(log.time, Time(log.cache["ts"], "%Y-%m-%d %H:%M:%S.%L", "Asia/Seoul")) where log.cache["ts"] != nil'
+
+            # --- (마) 트레이스 연결 : 로그에 적힌 트레이스 ID 를 로그 레코드의 정식 필드로 옮긴다 ---
+            - 'set(log.trace_id.string, log.cache["traceId"]) where log.cache["traceId"] != nil and Len(log.cache["traceId"]) == 32'
+            - 'set(log.span_id.string, log.cache["spanId"]) where log.cache["spanId"] != nil and Len(log.cache["spanId"]) == 16'
+
+            # --- (바) 업무 필드 : 메시지 문장 안에 묻힌 key=value 를 꺼내고, 이름을 통일한다 ---
+            # (JSON 로그처럼 이미 별도 필드로 들어온 값이 있으면 그 값을 그대로 쓴다)
+            - 'merge_maps(log.cache, ExtractPatterns(log.cache["message"], "orderId=(?P<orderId>\\S+)"), "upsert") where log.cache["orderId"] == nil and IsMatch(log.cache["message"], "orderId=\\S")'
+            - 'merge_maps(log.cache, ExtractPatterns(log.cache["message"], "method=(?P<method>\\S+)"), "upsert") where log.cache["method"] == nil and IsMatch(log.cache["message"], "method=\\S")'
+            - 'merge_maps(log.cache, ExtractPatterns(log.cache["message"], "elapsedMs=(?P<elapsedMs>\\d+)"), "upsert") where log.cache["elapsedMs"] == nil and IsMatch(log.cache["message"], "elapsedMs=\\d")'
+            - 'set(log.attributes["order_id"], log.cache["orderId"]) where log.cache["orderId"] != nil'
+            - 'set(log.attributes["payment_method"], log.cache["method"]) where log.cache["method"] != nil'
+            - 'set(log.attributes["elapsed_ms"], Int(log.cache["elapsedMs"])) where log.cache["elapsedMs"] != nil'
+            - 'set(log.attributes["pg_code"], log.cache["pgCode"]) where log.cache["pgCode"] != nil'
+            - 'set(log.attributes["pg_elapsed_ms"], Int(log.cache["pgElapsedMs"])) where log.cache["pgElapsedMs"] != nil'
+            - 'set(log.attributes["logger"], log.cache["logger_name"]) where log.cache["logger_name"] != nil'
+
+            # --- (사) 본문 : 사람이 읽을 메시지만 남긴다 ---
+            - 'set(log.body, log.cache["message"]) where log.cache["message"] != nil'
+
+            # --- (아) 쓰지 않는 필드는 지운다 : 저장 비용이 줄고 화면이 깔끔해진다 ---
+            # 수집기가 자동으로 붙인 것들이다. (로그 파일 경로, stdout/stderr 구분, 줄 이어짐 표시)
+            - 'delete_key(log.attributes, "log.file.path")'
+            - 'delete_key(log.attributes, "log.iostream")'
+            - 'delete_key(log.attributes, "logtag")'
+
+        # "어느 수집 모듈이 읽었는가" 도 조회에 쓰지 않으므로 비운다.
+        - context: scope
+          statements:
+            - 'set(scope.name, "")'
+            - 'set(scope.version, "")'
+
+  exporters:
+    otlp_http/loki:
+      endpoint: http://loki.monitoring.svc.cluster.local:3100/otlp
+    otlp_grpc/tempo:
+      endpoint: tempo.monitoring.svc.cluster.local:4317
+      tls:
+        insecure: true
+
+  service:
+    pipelines:
+      logs:
+        receivers: [otlp]
+        # 순서가 중요하다: (프리셋이 넣는 k8s_attributes) -> memory_limiter -> transform/normalize -> batch
+        processors: [memory_limiter, transform/normalize, batch]
+        exporters: [otlp_http/loki]
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp_grpc/tempo]
+      metrics: null

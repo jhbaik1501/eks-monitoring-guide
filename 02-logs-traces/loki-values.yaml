@@ -1,0 +1,45 @@
+# Loki (로그 저장소) 설정값 - 실습용 최소 구성
+# 파드 1개(모놀리식)로 띄우고, 데이터는 파드 안의 임시 디스크에 저장한다.
+# 파드가 다시 뜨면 로그가 사라지므로 운영 환경에서는 S3 같은 오브젝트 스토리지를 써야 한다.
+
+deploymentMode: Monolithic
+
+loki:
+  # 테넌트(조직) 구분 없이 쓴다. 켜 두면 요청마다 X-Scope-OrgID 헤더가 필요하다.
+  auth_enabled: false
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: filesystem
+  # 실습용 기본 스키마 (TSDB 인덱스 + v13). 구조화 메타데이터와 OTLP 수신에 필요하다.
+  useTestSchema: true
+  limits_config:
+    allow_structured_metadata: true
+    volume_enabled: true
+
+singleBinary:
+  replicas: 1
+  persistence:
+    enabled: false
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+
+# 모놀리식 구성에서는 쓰지 않는 구성 요소를 모두 끈다.
+read:
+  replicas: 0
+write:
+  replicas: 0
+backend:
+  replicas: 0
+gateway:
+  enabled: false
+chunksCache:
+  enabled: false
+resultsCache:
+  enabled: false
+lokiCanary:
+  enabled: false
+test:
+  enabled: false

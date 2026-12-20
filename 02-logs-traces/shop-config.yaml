@@ -1,0 +1,28 @@
+# 앱 설정 (실습 2: 트레이스 전송을 켠다)
+# 파드의 /app/config/application.yaml 로 마운트되는 Spring Boot 설정이다.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-config
+  namespace: shop
+data:
+  application.yaml: |
+    management:
+      tracing:
+        sampling:
+          # 전체 요청 가운데 트레이스로 기록할 비율. 스프링 부트 기본값은 0.1 (10%) 이다.
+          # 실습에서는 모든 요청을 보려고 1.0 (100%) 으로 둔다.
+          probability: 1.0
+      opentelemetry:
+        # 이 서비스가 만든 모든 트레이스에 붙는 꼬리표 (resource attribute)
+        resource-attributes:
+          "[deployment.environment.name]": lab
+          "[service.version]": ${APP_VERSION:1.0}
+        tracing:
+          export:
+            otlp:
+              # 트레이스를 보낼 곳: 같은 노드의 OpenTelemetry Collector (OTLP/HTTP)
+              endpoint: http://otel-collector.monitoring.svc.cluster.local:4318/v1/traces
+    logging:
+      level:
+        shop: INFO

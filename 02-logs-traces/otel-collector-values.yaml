@@ -1,0 +1,72 @@
+# OpenTelemetry Collector 설정값 (실습 2: 수집만 하고 가공은 하지 않는다)
+#
+#   로그    : 노드의 /var/log/pods/... 파일 --(file_log)--> Collector --(OTLP)--> Loki
+#   트레이스 : 앱 --(OTLP)--> Collector --(OTLP)--> Tempo
+
+# 노드마다 1개씩 띄운다. 각 노드의 로그 파일을 읽어야 하기 때문이다.
+mode: daemonset
+fullnameOverride: otel-collector
+
+image:
+  # contrib 배포판: file_log, k8s_attributes, transform 등 추가 구성 요소가 들어 있다.
+  repository: otel/opentelemetry-collector-contrib
+
+# 프리셋: 자주 쓰는 구성을 차트가 대신 넣어 준다.
+presets:
+  # file_log 수신기 + 노드의 로그 디렉터리 마운트
+  logsCollection:
+    enabled: true
+  # k8s_attributes 프로세서 + 필요한 권한. 파드 이름·네임스페이스·디플로이먼트 이름 등을 붙여 준다.
+  kubernetesAttributes:
+    enabled: true
+
+# 앱이 트레이스를 보낼 주소: otel-collector.monitoring.svc.cluster.local:4318
+service:
+  enabled: true
+
+# 쓰지 않는 수신 포트는 닫는다.
+ports:
+  jaeger-compact:
+    enabled: false
+  jaeger-thrift:
+    enabled: false
+  jaeger-grpc:
+    enabled: false
+  zipkin:
+    enabled: false
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 400Mi
+
+config:
+  receivers:
+    # 차트 기본값에 들어 있는 수신기 가운데 쓰지 않는 것을 지운다. (null = 삭제)
+    jaeger: null
+    zipkin: null
+    prometheus: null
+
+  exporters:
+    # Loki 는 OTLP 를 그대로 받는다. (/otlp 뒤에 /v1/logs 가 자동으로 붙는다)
+    otlp_http/loki:
+      endpoint: http://loki.monitoring.svc.cluster.local:3100/otlp
+    otlp_grpc/tempo:
+      endpoint: tempo.monitoring.svc.cluster.local:4317
+      tls:
+        insecure: true
+
+  service:
+    pipelines:
+      logs:
+        receivers: [otlp]            # 프리셋이 여기에 file_log 를 덧붙인다
+        processors: [memory_limiter, batch]   # 프리셋이 맨 앞에 k8s_attributes 를 덧붙인다
+        exporters: [otlp_http/loki]
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp_grpc/tempo]
+      # 지표는 Prometheus 가 직접 긁어 가므로 Collector 를 거치지 않는다.
+      metrics: null
