@@ -1,0 +1,112 @@
+# ===========================================================================
+# 주문 API 의 SLO 규칙 (PrometheusRule)
+#
+#   가용성 SLO : 주문 API 요청의 99.5% 가 성공한다 (5xx 가 아니다)   -> 오류 예산 0.5%
+#   지연 SLO   : 주문 API 요청의 99%   가 0.5초 안에 응답한다         -> 오류 예산 1%
+#
+# SLI 는 order 서비스가 받은 /api/ 요청을 기준으로 계산한다.
+# (4xx 는 사용자의 잘못된 요청이므로 실패로 세지 않는다)
+# ===========================================================================
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: shop-slo
+  namespace: monitoring
+spec:
+  groups:
+    # -----------------------------------------------------------------------
+    # 1) SLI 기록 규칙 : 자주 쓰는 계산을 미리 해서 새 지표로 저장해 둔다.
+    #    이름 규칙 = 대상:무엇:계산방식   예) shop:order_error_ratio:rate5m
+    # -----------------------------------------------------------------------
+    - name: shop-sli
+      interval: 15s
+      rules:
+        # --- 오류 비율 = 5xx 요청 수 / 전체 요청 수 ---
+        # "or 0 * (전체)" : 5xx 가 한 건도 없으면 분자가 "값 없음" 이 되므로 0 으로 채운다.
+        - record: shop:order_error_ratio:rate1m
+          expr: |
+            (
+              sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*",status=~"5.."}[1m]))
+              or 0 * sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*"}[1m]))
+            )
+            / sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*"}[1m]))
+        - record: shop:order_error_ratio:rate5m
+          expr: |
+            (
+              sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*",status=~"5.."}[5m]))
+              or 0 * sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*"}[5m]))
+            )
+            / sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*"}[5m]))
+        - record: shop:order_error_ratio:rate1h
+          expr: |
+            (
+              sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*",status=~"5.."}[1h]))
+              or 0 * sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*"}[1h]))
+            )
+            / sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*"}[1h]))
+
+        # --- 느린 요청 비율 = 1 - (0.5초 안에 끝난 요청 수 / 전체 요청 수) ---
+        # le="0.5" 버킷에는 "0.5초 이하로 끝난 요청 수" 가 누적되어 있다.
+        - record: shop:order_slow_ratio:rate1m
+          expr: |
+            1 - (
+              sum(rate(http_server_requests_seconds_bucket{namespace="shop",job="order",uri=~"/api/.*",le="0.5"}[1m]))
+              / sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*"}[1m]))
+            )
+        - record: shop:order_slow_ratio:rate5m
+          expr: |
+            1 - (
+              sum(rate(http_server_requests_seconds_bucket{namespace="shop",job="order",uri=~"/api/.*",le="0.5"}[5m]))
+              / sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*"}[5m]))
+            )
+        - record: shop:order_slow_ratio:rate1h
+          expr: |
+            1 - (
+              sum(rate(http_server_requests_seconds_bucket{namespace="shop",job="order",uri=~"/api/.*",le="0.5"}[1h]))
+              / sum(rate(http_server_requests_seconds_count{namespace="shop",job="order",uri=~"/api/.*"}[1h]))
+            )
+
+    # -----------------------------------------------------------------------
+    # 2) 소진 속도(burn rate) 알람
+    #
+    #    소진 속도 = 실제 오류 비율 / 허용 오류 비율(오류 예산)
+    #      1    : 예산을 기간(30일)에 딱 맞춰 쓰는 속도
+    #      14.4 : 30일 치 예산의 2% 를 1시간 만에 쓰는 속도 -> 사람을 깨워야 하는 수준
+    #
+    #    긴 창과 짧은 창을 함께 본다.
+    #      긴 창   : 잠깐 튄 것이 아니라 충분히 오래 지속됐는지
+    #      짧은 창 : 지금도 계속되고 있는지 (복구되면 알람이 빨리 꺼진다)
+    #
+    #    [실습용 설정] 결과를 빨리 보려고 창을 5분 / 1분으로 줄였다.
+    #    운영에서는 보통 1시간 / 5분 (소진 속도 14.4), 6시간 / 30분 (소진 속도 6) 조합을 쓴다.
+    # -----------------------------------------------------------------------
+    - name: shop-slo-alerts
+      interval: 15s
+      rules:
+        - alert: ShopOrderAvailabilityBurnRateHigh
+          # 오류 예산 0.5% 의 14.4배 = 오류 비율 7.2%
+          expr: |
+            shop:order_error_ratio:rate5m > (14.4 * 0.005)
+            and
+            shop:order_error_ratio:rate1m > (14.4 * 0.005)
+          for: 1m
+          labels:
+            severity: critical
+            slo: availability
+          annotations:
+            summary: 주문 API 가용성 SLO(99.5%)의 오류 예산이 빠르게 줄고 있습니다
+            description: 최근 5분 오류 비율 {{ $value | humanizePercentage }} (허용 0.5%). 이 속도면 예산이 곧 바닥납니다.
+
+        - alert: ShopOrderLatencyBurnRateHigh
+          # 오류 예산 1% 의 14.4배 = 느린 요청 비율 14.4%
+          expr: |
+            shop:order_slow_ratio:rate5m > (14.4 * 0.01)
+            and
+            shop:order_slow_ratio:rate1m > (14.4 * 0.01)
+          for: 1m
+          labels:
+            severity: critical
+            slo: latency
+          annotations:
+            summary: 주문 API 지연 SLO(99% 가 0.5초 이내)의 오류 예산이 빠르게 줄고 있습니다
+            description: 최근 5분 동안 0.5초를 넘긴 요청 비율 {{ $value | humanizePercentage }} (허용 1%).
